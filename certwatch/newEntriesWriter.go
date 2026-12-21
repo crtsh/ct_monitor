@@ -11,6 +11,7 @@ import (
 	"github.com/crtsh/ct_monitor/config"
 	"github.com/crtsh/ct_monitor/logger"
 	"github.com/crtsh/ct_monitor/msg"
+	"github.com/crtsh/ct_monitor/stats"
 
 	"github.com/jackc/pgx/v5"
 
@@ -394,6 +395,14 @@ func writeCtLogEntries(payload ctLogEntryPayload) {
 done:
 	if err == nil {
 		ctLogEntryDuration := time.Since(ctLogEntryStart)
+		nIngested := make(map[int]int64)
+		for _, row := range payload.ctLogEntriesToCopy {
+			nIngested[row[3].(int)]++
+		}
+		now := time.Now()
+		for ctLogID, n := range nIngested {
+			stats.RecordIngested(now, ctLogID, n)
+		}
 		logger.Logger.Info("Records written",
 			zap.Int("nEntries", len(payload.ctLogEntriesToCopy)),
 			zap.Int("nQueued", len(msg.WriterChan)+msg.WriterQueueLen()),

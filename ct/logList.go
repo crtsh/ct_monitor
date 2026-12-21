@@ -116,3 +116,21 @@ func UpdateLogList(newctlog map[int]*Log) {
 
 	syncMutex.Unlock()
 }
+
+// LogInfo is a snapshot of a log's details, for reporting purposes.
+type LogInfo struct {
+	Url          string
+	EndExclusive pgtype.Timestamp
+}
+
+// GetLogInfo returns a snapshot of the details of each log in the log list,
+// keyed by ct_log_id.
+func GetLogInfo() map[int]LogInfo {
+	syncMutex.RLock()
+	defer syncMutex.RUnlock()
+	info := make(map[int]LogInfo, len(ctlog))
+	for id, ctl := range ctlog {
+		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive}
+	}
+	return info
+}

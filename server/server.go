@@ -24,6 +24,8 @@ func monitoringHandler(ctx *fasthttp.RequestCtx) {
 		buildInfo(ctx)
 	case "/debug/config":
 		configInfo(ctx)
+	case "/ingestion":
+		ingestion(ctx)
 	default:
 		if !profilingHandler(ctx) {
 			ctx.NotFound()
