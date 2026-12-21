@@ -43,6 +43,7 @@ func (ge *getEntries) callRFC6962GetEntries() {
 	defer releaseHTTPSlot()
 
 	var processedEntries []msg.NewLogEntry
+	backoff := newGetEntriesBackoff()
 	for {
 		// Apply HTTP request rate-limiting.
 		syncMutex.RLock()
@@ -83,13 +84,16 @@ func (ge *getEntries) callRFC6962GetEntries() {
 		}
 
 		// Check if a retry is needed.
+		var sleepFor time.Duration
 		if nextEntryNumber == end+1 { // get-entries request was successful.
 			ge.reserveBufferedEntries()
 			logger.Logger.Debug("Successful get-entries", zap.String("logURL", logURL), zap.Int64("start", start), zap.Int64("end", end))
 			break
 		} else if nextEntryNumber == -1 { // get-entries request failed.
-			logger.Logger.Debug("Failed get-entries", zap.String("logURL", logURL), zap.Int64("start", start), zap.Int64("end", end))
+			sleepFor = backoff.Failed()
+			logger.Logger.Debug("Failed get-entries", zap.String("logURL", logURL), zap.Int64("start", start), zap.Int64("end", end), zap.Duration("retryIn", sleepFor))
 		} else if nextEntryNumber <= end { // get-entries request was truncated.
+			sleepFor = backoff.Reset()
 			start = nextEntryNumber
 			logger.Logger.Debug("Truncated get-entries", zap.String("logURL", logURL), zap.Int64("start", start), zap.Int64("end", end), zap.Int64("next", nextEntryNumber))
 		} else { // processNewRFC6962Entries processed more entries than expected!
@@ -98,7 +102,7 @@ func (ge *getEntries) callRFC6962GetEntries() {
 
 		// Don't count this call against the buffered entries budget while it's failing.
 		ge.releaseBufferedEntries()
-		if !ctxSleep(ge.ctx, 2*time.Second) { // Wait 2s before retrying.
+		if !ctxSleep(ge.ctx, sleepFor) {
 			return
 		}
 	}

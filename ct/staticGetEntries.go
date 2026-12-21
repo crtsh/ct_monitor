@@ -47,6 +47,7 @@ func (ge *getEntries) callStaticGetEntries() {
 
 	var processedEntries []msg.NewLogEntry
 	forceFullTile := false
+	backoff := newGetEntriesBackoff()
 	for {
 		// Apply HTTP request rate-limiting.
 		syncMutex.RLock()
@@ -67,7 +68,7 @@ func (ge *getEntries) callStaticGetEntries() {
 		var body []byte
 		nextEntryNumber := int64(-1)
 		var err error
-		sleepFor := 2 * time.Second
+		var sleepFor time.Duration
 		if httpRequest, err = http.NewRequestWithContext(ge.ctx, http.MethodGet, tileDataURL, nil); err != nil {
 			logger.Logger.Error("http.NewRequest failed", zap.Error(err))
 		} else {
@@ -97,8 +98,12 @@ func (ge *getEntries) callStaticGetEntries() {
 			logger.Logger.Debug("Successful tile data fetch", zap.String("tileDataURL", tileDataURL), zap.Int64("start", start), zap.Int64("end", end))
 			break
 		} else if nextEntryNumber == -1 { // Tile data fetch request failed.
-			logger.Logger.Debug("Failed tile data fetch", zap.String("tileDataURL", tileDataURL), zap.Int64("start", start), zap.Int64("end", end))
+			if sleepFor == 0 { // i.e., not the "partial tile no longer present" case.
+				sleepFor = backoff.Failed()
+			}
+			logger.Logger.Debug("Failed tile data fetch", zap.String("tileDataURL", tileDataURL), zap.Int64("start", start), zap.Int64("end", end), zap.Duration("retryIn", sleepFor))
 		} else if nextEntryNumber <= end { // Tile data fetch request was truncated.
+			sleepFor = backoff.Reset()
 			start = nextEntryNumber
 			logger.Logger.Debug("Truncated tile data fetch", zap.String("tileDataURL", tileDataURL), zap.Int64("start", start), zap.Int64("end", end))
 		} else { // processNewStaticEntries processed more entries than expected!

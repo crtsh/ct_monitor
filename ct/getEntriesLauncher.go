@@ -12,6 +12,7 @@ import (
 	"github.com/crtsh/ct_monitor/config"
 	"github.com/crtsh/ct_monitor/logger"
 	"github.com/crtsh/ct_monitor/msg"
+	"github.com/crtsh/ct_monitor/utils"
 )
 
 type getEntries struct {
@@ -208,6 +209,13 @@ func (ge *getEntries) reserveBufferedEntries() {
 		bufferedEntries.Add(ge.end - ge.start + 1)
 		ge.isBuffered = true
 	}
+}
+
+// newGetEntriesBackoff returns the retry backoff used for failed get-entries
+// and tile data requests: 2s, doubling after each consecutive failure, up to
+// 32s.
+func newGetEntriesBackoff() utils.Backoff {
+	return utils.Backoff{Min: 2 * time.Second, Max: 32 * time.Second}
 }
 
 // ctxSleep sleeps for d or until ctx is canceled.  It returns true if the
