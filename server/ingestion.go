@@ -173,14 +173,17 @@ func ingestion(ctx *fasthttp.RequestCtx) {
     <TR><TD colspan="%d" class="heading">Entries written to the database (as at %s UTC):<BR><SPAN class="small">Entries buffered: %d (budget: %d)</SPAN></TD></TR>
     <TR>
       <TH rowspan="2">URL</TH>
-      <TH rowspan="2">End Exclusive<BR><SPAN class="small">(UTC)</SPAN></TH>`, 2+2*len(stats.Windows), now.UTC().Format(time.DateTime), ct.BufferedEntries(), config.Config.CTLogs.MaxBufferedEntries)
+      <TH rowspan="2">End Exclusive<BR><SPAN class="small">(UTC)</SPAN></TH>
+      <TH colspan="2">Entries</TH>`, 4+2*len(stats.Windows), now.UTC().Format(time.DateTime), ct.BufferedEntries(), config.Config.CTLogs.MaxBufferedEntries)
 	for _, w := range stats.Windows {
 		fmt.Fprintf(&sb, `
       <TH colspan="2" style="border-left:2px solid black">%s</TH>`, windowLabel(w))
 	}
 	sb.WriteString(`
     </TR>
-    <TR>`)
+    <TR>
+      <TH>Tree Size</TH>
+      <TH>Backlog</TH>`)
 	for range stats.Windows {
 		sb.WriteString(`
       <TH style="border-left:2px solid black">Entries</TH>
@@ -190,6 +193,7 @@ func ingestion(ctx *fasthttp.RequestCtx) {
     </TR>`)
 
 	totals := make([]int64, len(stats.Windows))
+	var totalBacklog int64
 	for _, id := range ids {
 		li := logInfo[id]
 		url := li.Url
@@ -204,6 +208,22 @@ func ingestion(ctx *fasthttp.RequestCtx) {
     <TR>
       <TD><A title="%s">%s</A></TD>
       <TD>%s</TD>`, html.EscapeString(url), html.EscapeString(truncateURL(url)), endExclusive)
+		// Backlog is calculated as on /monitored-logs, but using the latest ingested entry_id observed in memory when available.
+		if li.TreeSize > 0 {
+			latest := li.LatestStoredEntryID
+			if ingestedLatest, ok := stats.LatestIngestedEntryID(id); ok {
+				latest = max(latest, ingestedLatest)
+			}
+			backlog := max(li.TreeSize-latest-1, 0)
+			totalBacklog += backlog
+			fmt.Fprintf(&sb, `
+      <TD>%d</TD>
+      <TD>%d</TD>`, li.TreeSize, backlog)
+		} else {
+			sb.WriteString(`
+      <TD></TD>
+      <TD></TD>`)
+		}
 		for w, window := range stats.Windows {
 			n := ingested[id][w]
 			totals[w] += n
@@ -215,8 +235,10 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 
 	sb.WriteString(`
     <TR>
-      <TD style="border:0px"></TD>
+      <TD colspan="2" style="border:0px"></TD>
       <TD>TOTAL</TD>`)
+	fmt.Fprintf(&sb, `
+      <TD>%d</TD>`, totalBacklog)
 	for w, window := range stats.Windows {
 		sb.WriteString(countCells(totals[w], window))
 	}

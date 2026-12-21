@@ -111,6 +111,7 @@ func UpdateLogList(newctlog map[int]*Log) {
 			ctlog[i].TreeSize = newctl.TreeSize
 			ctlog[i].LatestSTHTimestamp = newctl.LatestSTHTimestamp
 			ctlog[i].LatestUpdate = newctl.LatestUpdate
+			ctlog[i].LatestStoredEntryID = newctl.LatestStoredEntryID
 		}
 	}
 
@@ -119,9 +120,11 @@ func UpdateLogList(newctlog map[int]*Log) {
 
 // LogInfo is a snapshot of a log's details, for reporting purposes.
 type LogInfo struct {
-	Url          string
-	EndExclusive pgtype.Timestamp
-	IsTestLog    bool
+	Url                 string
+	EndExclusive        pgtype.Timestamp
+	IsTestLog           bool
+	TreeSize            int64 // 0 if not yet known.
+	LatestStoredEntryID int64 // As of the latest config sync; -1 if none.
 }
 
 // GetLogInfo returns a snapshot of the details of each log in the log list,
@@ -131,7 +134,7 @@ func GetLogInfo() map[int]LogInfo {
 	defer syncMutex.RUnlock()
 	info := make(map[int]LogInfo, len(ctlog))
 	for id, ctl := range ctlog {
-		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive, IsTestLog: ctl.isTestLog}
+		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive, IsTestLog: ctl.isTestLog, TreeSize: ctl.TreeSize, LatestStoredEntryID: ctl.LatestStoredEntryID}
 	}
 	return info
 }

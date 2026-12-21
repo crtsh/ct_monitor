@@ -395,13 +395,18 @@ func writeCtLogEntries(payload ctLogEntryPayload) {
 done:
 	if err == nil {
 		ctLogEntryDuration := time.Since(ctLogEntryStart)
-		nIngested := make(map[int]int64)
+		type logIngested struct{ n, latestEntryID int64 }
+		ingested := make(map[int]logIngested)
 		for _, row := range payload.ctLogEntriesToCopy {
-			nIngested[row[3].(int)]++
+			ctLogID, entryID := row[3].(int), row[1].(int64)
+			li := ingested[ctLogID]
+			li.n++
+			li.latestEntryID = max(li.latestEntryID, entryID)
+			ingested[ctLogID] = li
 		}
 		now := time.Now()
-		for ctLogID, n := range nIngested {
-			stats.RecordIngested(now, ctLogID, n)
+		for ctLogID, li := range ingested {
+			stats.RecordIngested(now, ctLogID, li.n, li.latestEntryID)
 		}
 		logger.Logger.Info("Records written",
 			zap.Int("nEntries", len(payload.ctLogEntriesToCopy)),

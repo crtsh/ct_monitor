@@ -16,13 +16,14 @@ type bucket struct {
 }
 
 var (
-	ingestedMutex sync.Mutex
-	ingested      [ringSeconds]bucket
+	ingestedMutex  sync.Mutex
+	ingested       [ringSeconds]bucket
+	latestEntryIDs = make(map[int]int64) // ct_log_id -> highest entry_id written.
 )
 
-// RecordIngested records that n entries from ct_log_id ctLogID have been
-// written to the database at time t.
-func RecordIngested(t time.Time, ctLogID int, n int64) {
+// RecordIngested records that n entries from ct_log_id ctLogID, the highest of
+// which has entry_id latestEntryID, have been written to the database at time t.
+func RecordIngested(t time.Time, ctLogID int, n int64, latestEntryID int64) {
 	sec := t.Unix()
 	ingestedMutex.Lock()
 	b := &ingested[sec%ringSeconds]
@@ -31,7 +32,19 @@ func RecordIngested(t time.Time, ctLogID int, n int64) {
 		b.counts = make(map[int]int64)
 	}
 	b.counts[ctLogID] += n
+	if latest, ok := latestEntryIDs[ctLogID]; !ok || latestEntryID > latest {
+		latestEntryIDs[ctLogID] = latestEntryID
+	}
 	ingestedMutex.Unlock()
+}
+
+// LatestIngestedEntryID returns the highest entry_id from ct_log_id ctLogID
+// that has been written to the database since startup, if any.
+func LatestIngestedEntryID(ctLogID int) (int64, bool) {
+	ingestedMutex.Lock()
+	defer ingestedMutex.Unlock()
+	latest, ok := latestEntryIDs[ctLogID]
+	return latest, ok
 }
 
 // Ingested returns, for each ct_log_id, the number of entries written to the
