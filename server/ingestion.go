@@ -121,9 +121,10 @@ const ingestionPageFoot = `
 </BODY>
 </HTML>`
 
-// ingestion shows, for each (non-test) log, how many entries have been written
-// to the database over each of stats.Windows.  Logs are listed with the most
-// active (over the shortest window) first.
+// ingestion shows, for each (non-test) log, its backlog and how many entries
+// have been written to the database over each of stats.Windows.  Logs are
+// listed by END_EXCLUSIVE (oldest first; i.e., ingestion priority order), then
+// by backlog (largest first).
 func ingestion(ctx *fasthttp.RequestCtx) {
 	ctx.SetUserValue("level", zap.InfoLevel)
 	ctx.SetUserValue("msg", "Ingestion statistics")
@@ -144,17 +145,14 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 			ids = append(ids, id)
 		}
 	}
+	backlogs := make(map[int]int64, len(ids)) // -1 if not known.
 	for _, id := range ids {
 		if ingested[id] == nil {
 			ingested[id] = noCounts
 		}
+		backlogs[id] = backlog(id, logInfo[id])
 	}
 	slices.SortFunc(ids, func(a, b int) int {
-		for w := range stats.Windows {
-			if c := cmp.Compare(ingested[b][w], ingested[a][w]); c != 0 {
-				return c
-			}
-		}
 		ea, eb := logInfo[a].EndExclusive, logInfo[b].EndExclusive
 		switch {
 		case ea.Valid && !eb.Valid:
@@ -163,6 +161,9 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 			return 1
 		case ea.Valid && !ea.Time.Equal(eb.Time):
 			return ea.Time.Compare(eb.Time)
+		}
+		if c := cmp.Compare(backlogs[b], backlogs[a]); c != 0 {
+			return c
 		}
 		return cmp.Compare(a, b)
 	})
@@ -208,13 +209,7 @@ func ingestion(ctx *fasthttp.RequestCtx) {
     <TR>
       <TD><A title="%s">%s</A></TD>
       <TD>%s</TD>`, html.EscapeString(url), html.EscapeString(truncateURL(url)), endExclusive)
-		// Backlog is calculated as on /monitored-logs, but using the latest ingested entry_id observed in memory when available.
-		if li.TreeSize > 0 {
-			latest := li.LatestStoredEntryID
-			if ingestedLatest, ok := stats.LatestIngestedEntryID(id); ok {
-				latest = max(latest, ingestedLatest)
-			}
-			backlog := max(li.TreeSize-latest-1, 0)
+		if backlog := backlogs[id]; backlog >= 0 {
 			totalBacklog += backlog
 			fmt.Fprintf(&sb, `
       <TD>%d</TD>
@@ -249,6 +244,20 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 
 	ctx.SetContentType("text/html; charset=utf-8")
 	ctx.SetBody(utils.S2B(sb.String()))
+}
+
+// backlog is calculated as on /monitored-logs, but using the latest ingested
+// entry_id observed in memory when available.  It returns -1 if the log's tree
+// size is not known.
+func backlog(id int, li ct.LogInfo) int64 {
+	if li.TreeSize <= 0 {
+		return -1
+	}
+	latest := li.LatestStoredEntryID
+	if ingestedLatest, ok := stats.LatestIngestedEntryID(id); ok {
+		latest = max(latest, ingestedLatest)
+	}
+	return max(li.TreeSize-latest-1, 0)
 }
 
 // truncateURL abbreviates long URLs in the same way as /monitored-logs.
