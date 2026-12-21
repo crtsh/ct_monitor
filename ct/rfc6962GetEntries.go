@@ -84,6 +84,7 @@ func (ge *getEntries) callRFC6962GetEntries() {
 
 		// Check if a retry is needed.
 		if nextEntryNumber == end+1 { // get-entries request was successful.
+			ge.reserveBufferedEntries()
 			logger.Logger.Debug("Successful get-entries", zap.String("logURL", logURL), zap.Int64("start", start), zap.Int64("end", end))
 			break
 		} else if nextEntryNumber == -1 { // get-entries request failed.
@@ -95,6 +96,8 @@ func (ge *getEntries) callRFC6962GetEntries() {
 			panic("Too many entries found in get-entries response!")
 		}
 
+		// Don't count this call against the buffered entries budget while it's failing.
+		ge.releaseBufferedEntries()
 		if !ctxSleep(ge.ctx, 2*time.Second) { // Wait 2s before retrying.
 			return
 		}

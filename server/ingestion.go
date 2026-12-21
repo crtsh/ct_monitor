@@ -170,10 +170,10 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, ingestionPageHead, html.EscapeString(config.ApplicationName))
 	fmt.Fprintf(&sb, `  <TABLE class="identities compact">
-    <TR><TD colspan="%d" class="heading">Entries written to the database (as at %s UTC):</TD></TR>
+    <TR><TD colspan="%d" class="heading">Entries written to the database (as at %s UTC):<BR><SPAN class="small">Entries buffered: %d (budget: %d)</SPAN></TD></TR>
     <TR>
       <TH rowspan="2">URL</TH>
-      <TH rowspan="2">End Exclusive<BR><SPAN class="small">(UTC)</SPAN></TH>`, 2+2*len(stats.Windows), now.UTC().Format(time.DateTime))
+      <TH rowspan="2">End Exclusive<BR><SPAN class="small">(UTC)</SPAN></TH>`, 2+2*len(stats.Windows), now.UTC().Format(time.DateTime), ct.BufferedEntries(), config.Config.CTLogs.MaxBufferedEntries)
 	for _, w := range stats.Windows {
 		fmt.Fprintf(&sb, `
       <TH colspan="2" style="border-left:2px solid black">%s</TH>`, windowLabel(w))

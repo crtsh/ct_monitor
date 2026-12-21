@@ -1,9 +1,12 @@
 package ct
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crtsh/ct_monitor/config"
@@ -17,6 +20,7 @@ type getEntries struct {
 	start          int64
 	end            int64
 	chan_serialize chan struct{}
+	isBuffered     bool // Whether this call is counted in bufferedEntries.
 }
 
 // getEntriesWG tracks all in-flight callRFC6962GetEntries /
@@ -47,9 +51,43 @@ func GetEntriesLauncher(ctx context.Context) {
 	}
 }
 
+// bufferedEntries is the number of log entries covered by get-entries calls
+// that have been launched but whose entries have not yet been dispatched to
+// the newEntriesWriter.  It is bounded by config.CTLogs.MaxBufferedEntries, so
+// that memory use does not grow with the number of logs.
+var bufferedEntries atomic.Int64
+
+// BufferedEntries returns the number of log entries that have been (or are
+// being) fetched but not yet dispatched to the newEntriesWriter.
+func BufferedEntries() int64 {
+	return bufferedEntries.Load()
+}
+
 func launchGetEntries(ctx context.Context) time.Duration {
 	syncMutex.Lock()
-	for id, ctl := range ctlog {
+	// Launch get-entries calls in ingestion priority order (see
+	// msg.EnqueueForWriter), so that when the buffered entries budget is
+	// constrained it goes to older logs first.
+	ids := make([]int, 0, len(ctlog))
+	for id := range ctlog {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b int) int {
+		ea, eb := ctlog[a].EndExclusive, ctlog[b].EndExclusive
+		switch {
+		case ea.Valid && !eb.Valid:
+			return -1
+		case !ea.Valid && eb.Valid:
+			return 1
+		case ea.Valid && !ea.Time.Equal(eb.Time):
+			return ea.Time.Compare(eb.Time)
+		}
+		return cmp.Compare(a, b)
+	})
+
+launchLoop:
+	for _, id := range ids {
+		ctl := ctlog[id]
 		if ctl.isActive && !ctl.isTestLog {
 			for j := ctl.httpInFlight; (j < ctl.RequestsConcurrent) && (len(ctl.getEntries) < 2*ctl.RequestsConcurrent) && (ctl.latestQueuedEntryID < (ctl.TreeSize - 1)); j++ {
 				// Prepare a new get-entries call.
@@ -69,6 +107,13 @@ func launchGetEntries(ctx context.Context) time.Duration {
 				if ge.end > ctl.TreeSize-1 {
 					ge.end = ctl.TreeSize - 1
 				}
+				// Stop launching (for this and all lower priority logs) once the buffered entries budget is exhausted.
+				nEntries := ge.end - ge.start + 1
+				if buffered := bufferedEntries.Load(); buffered > 0 && buffered+nEntries > config.Config.CTLogs.MaxBufferedEntries {
+					break launchLoop
+				}
+				bufferedEntries.Add(nEntries)
+				ge.isBuffered = true
 				ctl.getEntries[ge.start] = &ge
 				ctl.latestQueuedEntryID = ge.end
 
@@ -143,6 +188,26 @@ func (ge *getEntries) writeEntries(processedEntries []msg.NewLogEntry) {
 	syncMutex.Lock()
 	delete(ctlog[ge.ctLogID].getEntries, ge.start)
 	syncMutex.Unlock()
+	ge.releaseBufferedEntries()
+}
+
+// releaseBufferedEntries stops counting this call in bufferedEntries.
+func (ge *getEntries) releaseBufferedEntries() {
+	if ge.isBuffered {
+		bufferedEntries.Add(-(ge.end - ge.start + 1))
+		ge.isBuffered = false
+	}
+}
+
+// reserveBufferedEntries (re)starts counting this call in bufferedEntries.
+// This happens unconditionally (i.e., it may exceed the budget), because a
+// call that previously failed may be blocking later calls for the same log
+// that already hold some of the budget.
+func (ge *getEntries) reserveBufferedEntries() {
+	if !ge.isBuffered {
+		bufferedEntries.Add(ge.end - ge.start + 1)
+		ge.isBuffered = true
+	}
 }
 
 // ctxSleep sleeps for d or until ctx is canceled.  It returns true if the

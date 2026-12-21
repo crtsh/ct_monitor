@@ -27,6 +27,7 @@ type config struct {
 		GetEntriesLauncherFrequency time.Duration `mapstructure:"getEntriesLauncherFrequency"`
 		GetEntriesDefaultBatchSize  int           `mapstructure:"getEntriesDefaultBatchSize"`
 		HTTPTimeout                 time.Duration `mapstructure:"httpTimeout"`
+		MaxBufferedEntries          int64         `mapstructure:"maxBufferedEntries"`
 	}
 	Writer struct {
 		NumBackends  int           `mapstructure:"numBackends"`
@@ -134,6 +135,7 @@ func initViper() error {
 	viper.SetDefault("ctlogs.getEntriesLauncherFrequency", 100*time.Millisecond)
 	viper.SetDefault("ctlogs.getEntriesDefaultBatchSize", 256)
 	viper.SetDefault("ctlogs.httpTimeout", 30*time.Second)
+	viper.SetDefault("ctlogs.maxBufferedEntries", 131072) // Each buffered entry (with its parsed chain) retains ~20KB of heap.
 	viper.SetDefault("writer.numBackends", 4)
 	viper.SetDefault("writer.maxBatchSize", 256)
 	viper.SetDefault("writer.maxBatchWait", 5*time.Second)

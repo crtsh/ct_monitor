@@ -93,6 +93,7 @@ func (ge *getEntries) callStaticGetEntries() {
 
 		// Check if a retry is needed.
 		if nextEntryNumber == end+1 { // Tile data fetch request was successful.
+			ge.reserveBufferedEntries()
 			logger.Logger.Debug("Successful tile data fetch", zap.String("tileDataURL", tileDataURL), zap.Int64("start", start), zap.Int64("end", end))
 			break
 		} else if nextEntryNumber == -1 { // Tile data fetch request failed.
@@ -104,6 +105,8 @@ func (ge *getEntries) callStaticGetEntries() {
 			panic("Too many entries found in tile data response!")
 		}
 
+		// Don't count this call against the buffered entries budget while it's failing.
+		ge.releaseBufferedEntries()
 		if !ctxSleep(ge.ctx, sleepFor) {
 			return
 		}
