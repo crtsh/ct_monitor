@@ -43,6 +43,10 @@ type ctLogEntryPayload struct {
 func NewEntriesWriter(ctx context.Context) {
 	logger.Logger.Info("Started NewEntriesWriter")
 
+	// Feed msg.WriterChan from the priority queue, so that entries from logs
+	// with earlier END_EXCLUSIVE timestamps are written first.
+	go msg.WriterDispatcher(ctx)
+
 	// Spawn the ct_log_entry writer goroutine first; it consumes payloads
 	// produced by the flush (leaf) goroutine below.  Buffered at 1 so the
 	// leaf stage can prepare batch N+1 while batch N's ct_log_entry rows are
@@ -152,7 +156,7 @@ func NewEntriesWriter(ctx context.Context) {
 		case <-ctx.Done():
 			// Let any in-flight flush complete, then drain the ct_log_entry
 			// stage, then exit.  Any entries currently buffered in entriesToCopy
-			// or msg.WriterChan are dropped and will be re-fetched on restart
+			// or msg.WriterChan (or the msg writer queue) are dropped and will be re-fetched on restart
 			// (the max(entry_id) per log on the DB is the resume point).
 			close(flushChan)
 			<-flushDone
@@ -392,7 +396,7 @@ done:
 		ctLogEntryDuration := time.Since(ctLogEntryStart)
 		logger.Logger.Info("Records written",
 			zap.Int("nEntries", len(payload.ctLogEntriesToCopy)),
-			zap.Int("nQueued", len(msg.WriterChan)),
+			zap.Int("nQueued", len(msg.WriterChan)+msg.WriterQueueLen()),
 			zap.Int("nCertsIndividuallyInserted", payload.nCertsIndividuallyInserted),
 			zap.Int("nCertsBulkInserted", payload.nCertsBulkInsertedTotal),
 			zap.Int("nCertsBulkDeduplicated", payload.nCertsBulkDeduplicatedTotal),

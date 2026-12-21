@@ -92,6 +92,59 @@ func launchGetEntries(ctx context.Context) time.Duration {
 	return config.Config.CTLogs.GetEntriesLauncherFrequency
 }
 
+// writeEntries waits for serialized access for this log, queues the processed
+// entries for the newEntriesWriter (prioritized by the log's END_EXCLUSIVE),
+// passes serialized access to the next get-entries call, then waits for the
+// entries to be dispatched before releasing this call's slot.  Signalling the
+// next call before waiting keeps the log's subsequent batches queued at the
+// same priority; holding the slot until dispatch stops deprioritized logs
+// from downloading (and buffering) an unbounded number of entries.
+func (ge *getEntries) writeEntries(processedEntries []msg.NewLogEntry) {
+	select {
+	case <-ge.chan_serialize:
+	case <-ge.ctx.Done():
+		return
+	}
+
+	syncMutex.RLock()
+	var endExclusive *time.Time
+	if ee := ctlog[ge.ctLogID].EndExclusive; ee.Valid {
+		endExclusive = &ee.Time
+	}
+	syncMutex.RUnlock()
+	dispatched := msg.EnqueueForWriter(endExclusive, processedEntries)
+
+	// Signal the next get-entries call to proceed with serialized access.
+	for {
+		syncMutex.RLock()
+		if geNext := ctlog[ge.ctLogID].getEntries[ge.end+1]; geNext != nil {
+			geNext.chan_serialize <- struct{}{}
+			syncMutex.RUnlock()
+			break
+		} else if !ctlog[ge.ctLogID].isActive && len(ctlog[ge.ctLogID].getEntries) == 1 {
+			// This is the last goroutine for a log that has just been deactivated, so we don't need to signal another get-entries call.
+			syncMutex.RUnlock()
+			break
+		} else { // Next get-entries call not yet launched, so wait then retry.
+			syncMutex.RUnlock()
+			if !ctxSleep(ge.ctx, config.Config.CTLogs.GetEntriesLauncherFrequency) {
+				return
+			}
+		}
+	}
+
+	select {
+	case <-dispatched:
+	case <-ge.ctx.Done():
+		return
+	}
+
+	// Remove this get-entries call from the map, so that further get-entries calls can be launched.
+	syncMutex.Lock()
+	delete(ctlog[ge.ctLogID].getEntries, ge.start)
+	syncMutex.Unlock()
+}
+
 // ctxSleep sleeps for d or until ctx is canceled.  It returns true if the
 // full duration elapsed, false if ctx was canceled first.
 func ctxSleep(ctx context.Context, d time.Duration) bool {

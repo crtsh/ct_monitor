@@ -42,7 +42,7 @@ func syncLogConfig() time.Duration {
 		// Get rows and put them into a map.
 		newctlog := make(map[int]*Log)
 		var ctl Log
-		if _, err = pgx.ForEachRow(rows, []any{&ctl.Id, &ctl.PublicKey, &ctl.Url, &ctl.SubmissionUrl, &ctl.Type, &ctl.MMDInSeconds, &ctl.isTestLog, &ctl.BatchSize, &ctl.RequestsThrottle, &ctl.RequestsConcurrent, &ctl.LatestStoredEntryID}, func() error {
+		if _, err = pgx.ForEachRow(rows, []any{&ctl.Id, &ctl.PublicKey, &ctl.Url, &ctl.SubmissionUrl, &ctl.Type, &ctl.MMDInSeconds, &ctl.EndExclusive, &ctl.isTestLog, &ctl.BatchSize, &ctl.RequestsThrottle, &ctl.RequestsConcurrent, &ctl.LatestStoredEntryID}, func() error {
 			ctl.Url = strings.Replace(ctl.Url, "//ct.googleapis.com/", "//ct-fixed-ip.googleapis.com/", 1) // This seems to make it go faster!
 			ctlCopy := ctl
 			newctlog[ctlCopy.Id] = &ctlCopy

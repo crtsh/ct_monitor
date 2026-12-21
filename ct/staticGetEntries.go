@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/crtsh/ct_monitor/certwatch"
-	"github.com/crtsh/ct_monitor/config"
 	"github.com/crtsh/ct_monitor/logger"
 	"github.com/crtsh/ct_monitor/msg"
 
@@ -32,7 +31,6 @@ func (ge *getEntries) callStaticGetEntries() {
 	logURL := ctlog[ge.ctLogID].Url
 	start := ge.start
 	end := ge.end
-	chan_serialize := ge.chan_serialize
 	syncMutex.RUnlock()
 
 	// Ensure the HTTP concurrency slot is released on all exit paths.
@@ -115,43 +113,7 @@ func (ge *getEntries) callStaticGetEntries() {
 	// start new fetches while this goroutine waits for serialization.
 	releaseHTTPSlot()
 
-	// Wait for serialized access, then write the newly processed entries to the newEntryWriter.
-	select {
-	case <-chan_serialize:
-	case <-ge.ctx.Done():
-		return
-	}
-	for _, entry := range processedEntries {
-		select {
-		case msg.WriterChan <- entry:
-		case <-ge.ctx.Done():
-			return
-		}
-	}
-
-	// Signal the next get-entries call to proceed with serialized access.
-	for {
-		syncMutex.RLock()
-		if geNext := ctlog[ge.ctLogID].getEntries[end+1]; geNext != nil {
-			geNext.chan_serialize <- struct{}{}
-			syncMutex.RUnlock()
-			break
-		} else if !ctlog[ge.ctLogID].isActive && len(ctlog[ge.ctLogID].getEntries) == 1 {
-			// This is the last goroutine for a log that has just been deactivated, so we don't need to signal another get-entries call.
-			syncMutex.RUnlock()
-			break
-		} else { // Next get-entries call not yet launched, so wait then retry.
-			syncMutex.RUnlock()
-			if !ctxSleep(ge.ctx, config.Config.CTLogs.GetEntriesLauncherFrequency) {
-				return
-			}
-		}
-	}
-
-	// Remove this get-entries call from the map, so that further get-entries calls can be launched.
-	syncMutex.Lock()
-	delete(ctlog[ge.ctLogID].getEntries, ge.start)
-	syncMutex.Unlock()
+	ge.writeEntries(processedEntries)
 }
 
 const TILE_HEIGHT = 8

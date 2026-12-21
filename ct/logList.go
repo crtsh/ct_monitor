@@ -12,6 +12,7 @@ import (
 	"filippo.io/sunlight"
 
 	ctgo "github.com/google/certificate-transparency-go"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"golang.org/x/mod/sumdb/note"
 )
@@ -27,6 +28,7 @@ type Log struct {
 	SubmissionUrl       string
 	Type                string
 	MMDInSeconds        int
+	EndExclusive        pgtype.Timestamp
 	BatchSize           int64
 	RequestsThrottle    *string
 	RequestsConcurrent  int
@@ -104,7 +106,8 @@ func UpdateLogList(newctlog map[int]*Log) {
 			ctlog[i].Url = newctl.Url                     // A log's URL could conceivably be updated but still refer to the exact same log.
 			ctlog[i].SubmissionUrl = newctl.SubmissionUrl // A static log's Submission URL could conceivably be updated but still refer to the exact same log.
 			ctlog[i].Type = newctl.Type                   // A log's type could conceivably be updated but still refer to the exact same log.
-			ctlog[i].isActive = true                      // A log could conceivably be removed then added again on the DB before being removed from the log map.
+			ctlog[i].EndExclusive = newctl.EndExclusive
+			ctlog[i].isActive = true // A log could conceivably be removed then added again on the DB before being removed from the log map.
 			ctlog[i].TreeSize = newctl.TreeSize
 			ctlog[i].LatestSTHTimestamp = newctl.LatestSTHTimestamp
 			ctlog[i].LatestUpdate = newctl.LatestUpdate

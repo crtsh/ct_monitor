@@ -25,5 +25,7 @@ var (
 )
 
 func init() {
-	WriterChan = make(chan NewLogEntry, 32768)
+	// Kept small so that queued entries are prioritized by the writer queue
+	// (see EnqueueForWriter) rather than sitting in a large FIFO buffer.
+	WriterChan = make(chan NewLogEntry, 1024)
 }
