@@ -121,6 +121,7 @@ func UpdateLogList(newctlog map[int]*Log) {
 type LogInfo struct {
 	Url          string
 	EndExclusive pgtype.Timestamp
+	IsTestLog    bool
 }
 
 // GetLogInfo returns a snapshot of the details of each log in the log list,
@@ -130,7 +131,7 @@ func GetLogInfo() map[int]LogInfo {
 	defer syncMutex.RUnlock()
 	info := make(map[int]LogInfo, len(ctlog))
 	for id, ctl := range ctlog {
-		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive}
+		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive, IsTestLog: ctl.isTestLog}
 	}
 	return info
 }
