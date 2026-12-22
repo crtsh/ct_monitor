@@ -67,21 +67,18 @@ func BufferedEntries() int64 {
 func launchGetEntries(ctx context.Context) time.Duration {
 	syncMutex.Lock()
 	// Launch get-entries calls in ingestion priority order (see
-	// msg.EnqueueForWriter), so that when the buffered entries budget is
-	// constrained it goes to older logs first.
+	// assignPriorityGroups), then largest unlaunched backlog first, so that when
+	// the buffered entries budget is constrained it goes to older logs first.
 	ids := make([]int, 0, len(ctlog))
 	for id := range ctlog {
 		ids = append(ids, id)
 	}
 	slices.SortFunc(ids, func(a, b int) int {
-		ea, eb := ctlog[a].EndExclusive, ctlog[b].EndExclusive
-		switch {
-		case ea.Valid && !eb.Valid:
-			return -1
-		case !ea.Valid && eb.Valid:
-			return 1
-		case ea.Valid && !ea.Time.Equal(eb.Time):
-			return ea.Time.Compare(eb.Time)
+		if c := cmp.Compare(ctlog[a].priorityGroup, ctlog[b].priorityGroup); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(ctlog[b].TreeSize-ctlog[b].latestQueuedEntryID, ctlog[a].TreeSize-ctlog[a].latestQueuedEntryID); c != 0 {
+			return c
 		}
 		return cmp.Compare(a, b)
 	})
@@ -139,7 +136,7 @@ launchLoop:
 }
 
 // writeEntries waits for serialized access for this log, queues the processed
-// entries for the newEntriesWriter (prioritized by the log's END_EXCLUSIVE),
+// entries for the newEntriesWriter (prioritized by the log's priority group),
 // passes serialized access to the next get-entries call, then waits for the
 // entries to be dispatched before releasing this call's slot.  Signalling the
 // next call before waiting keeps the log's subsequent batches queued at the
@@ -153,12 +150,9 @@ func (ge *getEntries) writeEntries(processedEntries []msg.NewLogEntry) {
 	}
 
 	syncMutex.RLock()
-	var endExclusive *time.Time
-	if ee := ctlog[ge.ctLogID].EndExclusive; ee.Valid {
-		endExclusive = &ee.Time
-	}
+	priorityGroup := ctlog[ge.ctLogID].priorityGroup
 	syncMutex.RUnlock()
-	dispatched := msg.EnqueueForWriter(endExclusive, processedEntries)
+	dispatched := msg.EnqueueForWriter(ge.ctLogID, priorityGroup, processedEntries)
 
 	// Signal the next get-entries call to proceed with serialized access.
 	for {

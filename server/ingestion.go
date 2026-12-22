@@ -13,6 +13,7 @@ import (
 	"github.com/crtsh/ct_monitor/stats"
 	"github.com/crtsh/ct_monitor/utils"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/valyala/fasthttp"
 
 	"go.uber.org/zap"
@@ -123,8 +124,9 @@ const ingestionPageFoot = `
 
 // ingestion shows, for each (non-test) log, its backlog and how many entries
 // have been written to the database over each of stats.Windows.  Logs are
-// listed by END_EXCLUSIVE (oldest first; i.e., ingestion priority order), then
-// by backlog (largest first).
+// listed in ingestion priority order (by START_INCLUSIVE, oldest first,
+// treating logs that start less than 1 month apart as equal; see
+// ct.LogInfo.PriorityGroup), then by backlog (largest first).
 func ingestion(ctx *fasthttp.RequestCtx) {
 	ctx.SetUserValue("level", zap.InfoLevel)
 	ctx.SetUserValue("msg", "Ingestion statistics")
@@ -152,15 +154,15 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 		}
 		backlogs[id] = backlog(id, logInfo[id])
 	}
+	priorityGroup := func(id int) int64 {
+		if li, ok := logInfo[id]; ok {
+			return li.PriorityGroup
+		}
+		return ct.NoPriorityGroup // No longer in the log list.
+	}
 	slices.SortFunc(ids, func(a, b int) int {
-		ea, eb := logInfo[a].EndExclusive, logInfo[b].EndExclusive
-		switch {
-		case ea.Valid && !eb.Valid:
-			return -1
-		case !ea.Valid && eb.Valid:
-			return 1
-		case ea.Valid && !ea.Time.Equal(eb.Time):
-			return ea.Time.Compare(eb.Time)
+		if c := cmp.Compare(priorityGroup(a), priorityGroup(b)); c != 0 {
+			return c
 		}
 		if c := cmp.Compare(backlogs[b], backlogs[a]); c != 0 {
 			return c
@@ -174,8 +176,9 @@ func ingestion(ctx *fasthttp.RequestCtx) {
     <TR><TD colspan="%d" class="heading">Entries written to the database (as at %s UTC):<BR><SPAN class="small">Entries buffered: %d (budget: %d)</SPAN></TD></TR>
     <TR>
       <TH rowspan="2">URL</TH>
+      <TH rowspan="2">Start Inclusive<BR><SPAN class="small">(UTC)</SPAN></TH>
       <TH rowspan="2">End Exclusive<BR><SPAN class="small">(UTC)</SPAN></TH>
-      <TH colspan="2">Entries</TH>`, 4+2*len(stats.Windows), now.UTC().Format(time.DateTime), ct.BufferedEntries(), config.Config.CTLogs.MaxBufferedEntries)
+      <TH colspan="2">Entries</TH>`, 5+2*len(stats.Windows), now.UTC().Format(time.DateTime), ct.BufferedEntries(), config.Config.CTLogs.MaxBufferedEntries)
 	for _, w := range stats.Windows {
 		fmt.Fprintf(&sb, `
       <TH colspan="2" style="border-left:2px solid black">%s</TH>`, windowLabel(w))
@@ -201,14 +204,11 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 		if url == "" {
 			url = fmt.Sprintf("ct_log_id=%d", id)
 		}
-		endExclusive := ""
-		if li.EndExclusive.Valid {
-			endExclusive = li.EndExclusive.Time.Format(time.DateTime)
-		}
 		fmt.Fprintf(&sb, `
     <TR>
       <TD><A title="%s">%s</A></TD>
-      <TD>%s</TD>`, html.EscapeString(url), html.EscapeString(truncateURL(url)), endExclusive)
+      <TD>%s</TD>
+      <TD>%s</TD>`, html.EscapeString(url), html.EscapeString(truncateURL(url)), formatTimestamp(li.StartInclusive), formatTimestamp(li.EndExclusive))
 		if backlog := backlogs[id]; backlog >= 0 {
 			totalBacklog += backlog
 			fmt.Fprintf(&sb, `
@@ -230,7 +230,7 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 
 	sb.WriteString(`
     <TR>
-      <TD colspan="2" style="border:0px"></TD>
+      <TD colspan="3" style="border:0px"></TD>
       <TD>TOTAL</TD>`)
 	fmt.Fprintf(&sb, `
       <TD>%d</TD>`, totalBacklog)
@@ -244,6 +244,13 @@ func ingestion(ctx *fasthttp.RequestCtx) {
 
 	ctx.SetContentType("text/html; charset=utf-8")
 	ctx.SetBody(utils.S2B(sb.String()))
+}
+
+func formatTimestamp(ts pgtype.Timestamp) string {
+	if !ts.Valid {
+		return ""
+	}
+	return ts.Time.Format(time.DateTime)
 }
 
 // backlog is calculated as on /monitored-logs, but using the latest ingested

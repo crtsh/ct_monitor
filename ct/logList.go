@@ -28,6 +28,7 @@ type Log struct {
 	SubmissionUrl       string
 	Type                string
 	MMDInSeconds        int
+	StartInclusive      pgtype.Timestamp
 	EndExclusive        pgtype.Timestamp
 	BatchSize           int64
 	RequestsThrottle    *string
@@ -43,6 +44,7 @@ type Log struct {
 	httpInFlight        int
 	isActive            bool
 	isTestLog           bool
+	priorityGroup       int64 // See assignPriorityGroups.
 }
 
 var ctlog map[int]*Log
@@ -106,6 +108,7 @@ func UpdateLogList(newctlog map[int]*Log) {
 			ctlog[i].Url = newctl.Url                     // A log's URL could conceivably be updated but still refer to the exact same log.
 			ctlog[i].SubmissionUrl = newctl.SubmissionUrl // A static log's Submission URL could conceivably be updated but still refer to the exact same log.
 			ctlog[i].Type = newctl.Type                   // A log's type could conceivably be updated but still refer to the exact same log.
+			ctlog[i].StartInclusive = newctl.StartInclusive
 			ctlog[i].EndExclusive = newctl.EndExclusive
 			ctlog[i].isActive = true // A log could conceivably be removed then added again on the DB before being removed from the log map.
 			ctlog[i].TreeSize = newctl.TreeSize
@@ -114,6 +117,7 @@ func UpdateLogList(newctlog map[int]*Log) {
 			ctlog[i].LatestStoredEntryID = newctl.LatestStoredEntryID
 		}
 	}
+	assignPriorityGroups()
 
 	syncMutex.Unlock()
 }
@@ -121,10 +125,12 @@ func UpdateLogList(newctlog map[int]*Log) {
 // LogInfo is a snapshot of a log's details, for reporting purposes.
 type LogInfo struct {
 	Url                 string
+	StartInclusive      pgtype.Timestamp
 	EndExclusive        pgtype.Timestamp
 	IsTestLog           bool
 	TreeSize            int64 // 0 if not yet known.
 	LatestStoredEntryID int64 // As of the latest config sync; -1 if none.
+	PriorityGroup       int64 // Ingestion priority (lower first); see assignPriorityGroups.
 }
 
 // GetLogInfo returns a snapshot of the details of each log in the log list,
@@ -134,7 +140,7 @@ func GetLogInfo() map[int]LogInfo {
 	defer syncMutex.RUnlock()
 	info := make(map[int]LogInfo, len(ctlog))
 	for id, ctl := range ctlog {
-		info[id] = LogInfo{Url: ctl.Url, EndExclusive: ctl.EndExclusive, IsTestLog: ctl.isTestLog, TreeSize: ctl.TreeSize, LatestStoredEntryID: ctl.LatestStoredEntryID}
+		info[id] = LogInfo{Url: ctl.Url, StartInclusive: ctl.StartInclusive, EndExclusive: ctl.EndExclusive, IsTestLog: ctl.isTestLog, TreeSize: ctl.TreeSize, LatestStoredEntryID: ctl.LatestStoredEntryID, PriorityGroup: ctl.priorityGroup}
 	}
 	return info
 }

@@ -2,29 +2,30 @@ package msg
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
 
-func TestWriterDispatcherPrioritizesOlderLogs(t *testing.T) {
-	early := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	late := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
-
+func TestWriterDispatcherOrder(t *testing.T) {
 	// Queue batches before starting the dispatcher, so that ordering is
 	// determined solely by priority.
 	var dispatched []<-chan struct{}
 	for _, b := range []struct {
-		endExclusive *time.Time
-		entryID      int64
+		ctLogID  int
+		priority int64
+		entryID  int64
 	}{
-		{nil, 1},
-		{&late, 2},
-		{&early, 3},
-		{&late, 4},
-		{nil, 5},
-		{&early, 6},
+		{1, 30, 1},
+		{2, 20, 2},
+		{3, 10, 3},
+		{2, 20, 4},
+		{1, 30, 5},
+		{3, 10, 6},
+		{1, 5, 7}, // Log 1's priority improved, but it must not overtake log 1's earlier batches.
+		{4, 5, 8},
 	} {
-		dispatched = append(dispatched, EnqueueForWriter(b.endExclusive, []NewLogEntry{{EntryID: b.entryID}}))
+		dispatched = append(dispatched, EnqueueForWriter(b.ctLogID, b.priority, []NewLogEntry{{EntryID: b.entryID}}))
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -35,11 +36,8 @@ func TestWriterDispatcherPrioritizesOlderLogs(t *testing.T) {
 	for range dispatched {
 		got = append(got, (<-WriterChan).EntryID)
 	}
-	want := []int64{3, 6, 2, 4, 1, 5}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("dispatch order = %v, want %v", got, want)
-		}
+	if want := []int64{8, 3, 6, 2, 4, 1, 5, 7}; !slices.Equal(got, want) {
+		t.Fatalf("dispatch order = %v, want %v", got, want)
 	}
 
 	for _, d := range dispatched {
@@ -51,5 +49,10 @@ func TestWriterDispatcherPrioritizesOlderLogs(t *testing.T) {
 	}
 	if n := WriterQueueLen(); n != 0 {
 		t.Fatalf("WriterQueueLen() = %d, want 0", n)
+	}
+	writerQueueMutex.Lock()
+	defer writerQueueMutex.Unlock()
+	if n := len(writerQueuePending); n != 0 {
+		t.Fatalf("len(writerQueuePending) = %d, want 0", n)
 	}
 }

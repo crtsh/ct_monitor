@@ -5,31 +5,31 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // writerBatch is one get-entries call's worth of entries, queued for delivery
 // to WriterChan.
 type writerBatch struct {
-	endExclusive *time.Time // nil means the log has no END_EXCLUSIVE (lowest priority).
-	seq          uint64
-	entries      []NewLogEntry
-	dispatched   chan struct{}
+	ctLogID    int
+	priority   int64 // Lower values are dispatched first.
+	seq        uint64
+	entries    []NewLogEntry
+	dispatched chan struct{}
 }
 
-// less reports whether a should be dispatched before b.  Logs with earlier
-// END_EXCLUSIVE timestamps ("older" logs) take priority; ties (including
-// batches from the same log) are dispatched in FIFO order.
+// less reports whether a should be dispatched before b.  Lower priority values
+// take precedence; ties are dispatched in FIFO order.
 func (a *writerBatch) less(b *writerBatch) bool {
-	switch {
-	case a.endExclusive != nil && b.endExclusive == nil:
-		return true
-	case a.endExclusive == nil && b.endExclusive != nil:
-		return false
-	case a.endExclusive != nil && !a.endExclusive.Equal(*b.endExclusive):
-		return a.endExclusive.Before(*b.endExclusive)
+	if a.priority != b.priority {
+		return a.priority < b.priority
 	}
 	return a.seq < b.seq
+}
+
+// pendingLog tracks a log's batches that are queued or being dispatched.
+type pendingLog struct {
+	nBatches int
+	priority int64 // Of the most recently enqueued batch.
 }
 
 type writerBatchHeap []*writerBatch
@@ -53,17 +53,23 @@ var (
 	writerQueueSeq     uint64
 	writerQueueNotify  = make(chan struct{}, 1)
 	writerQueueEntries atomic.Int64
+	writerQueuePending = make(map[int]*pendingLog) // ct_log_id -> pending batches.
 )
 
-// EnqueueForWriter queues a batch of entries for delivery to WriterChan.
-// Batches from logs with earlier END_EXCLUSIVE timestamps are delivered first;
-// batches with equal priority are delivered in the order they were enqueued.
-// The returned channel is closed once every entry has been sent to WriterChan.
-func EnqueueForWriter(endExclusive *time.Time, entries []NewLogEntry) <-chan struct{} {
+// EnqueueForWriter queues a batch of entries from ct_log_id ctLogID for
+// delivery to WriterChan.  Batches with lower priority values are delivered
+// first; batches with equal priority are delivered in the order they were
+// enqueued.  A log's batches are always delivered in the order they were
+// enqueued, even if the log's priority improves while earlier batches are
+// pending, because the max(entry_id) per log on the DB is the resume point on
+// restart.  The returned channel is closed once every entry has been sent to
+// WriterChan.
+func EnqueueForWriter(ctLogID int, priority int64, entries []NewLogEntry) <-chan struct{} {
 	b := &writerBatch{
-		endExclusive: endExclusive,
-		entries:      entries,
-		dispatched:   make(chan struct{}),
+		ctLogID:    ctLogID,
+		priority:   priority,
+		entries:    entries,
+		dispatched: make(chan struct{}),
 	}
 	if len(entries) == 0 {
 		close(b.dispatched)
@@ -71,6 +77,14 @@ func EnqueueForWriter(endExclusive *time.Time, entries []NewLogEntry) <-chan str
 	}
 
 	writerQueueMutex.Lock()
+	if p := writerQueuePending[ctLogID]; p == nil {
+		writerQueuePending[ctLogID] = &pendingLog{nBatches: 1, priority: priority}
+	} else {
+		// Don't let this batch overtake the log's earlier batches.
+		b.priority = max(priority, p.priority)
+		p.priority = b.priority
+		p.nBatches++
+	}
 	b.seq = writerQueueSeq
 	writerQueueSeq++
 	heap.Push(&writerQueue, b)
@@ -121,6 +135,12 @@ func WriterDispatcher(ctx context.Context) {
 				return
 			}
 		}
+		writerQueueMutex.Lock()
+		p := writerQueuePending[b.ctLogID]
+		if p.nBatches--; p.nBatches == 0 {
+			delete(writerQueuePending, b.ctLogID)
+		}
+		writerQueueMutex.Unlock()
 		close(b.dispatched)
 	}
 }
